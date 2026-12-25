@@ -16,15 +16,36 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private let lastIDKey = "deepmind.lastNotificationID"
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var pollTimer: Timer?
+    private var foregroundTimer: Timer?
 
     func setup() {
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current()
-            .requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        // 仅未决定时弹权限框；已拒绝时系统不会再弹，需去设置里开
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            if settings.authorizationStatus == .notDetermined {
+                UNUserNotificationCenter.current()
+                    .requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            }
+        }
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: Self.refreshTaskID, using: nil) { task in
             self.handleRefresh(task as! BGAppRefreshTask)
         }
+        scheduleRefresh() // v4: 启动即排后台刷新，旧版只在切后台时排
+        startForegroundPolling()
+    }
+
+    // 前台周期轮询：旧版前台只在切回前台时拉一次，在 App 里等回复不会弹
+    func startForegroundPolling() {
+        foregroundTimer?.invalidate()
+        foregroundTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
+            Task { await self.pollInbox() }
+        }
+        Task { await pollInbox() }
+    }
+
+    func stopForegroundPolling() {
+        foregroundTimer?.invalidate(); foregroundTimer = nil
     }
 
     func scheduleRefresh() {
@@ -85,7 +106,17 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         for item in items {
             let id = item["id"] as? Int ?? 0
             maxID = max(maxID, id)
-            if lastID == 0 { continue } // 首次只记水位，不补发旧通知
+            if lastID == 0 {
+                // 首次只补发最近 15 分钟的（旧版全跳过，刚到的回复也漏报），
+                // 更旧的只记水位不补发，避免首次打开刷屏
+                let created = item["created"] as? String ?? ""
+                let fmt = ISO8601DateFormatter()
+                fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let date = fmt.date(from: created)
+                    ?? ISO8601DateFormatter().date(from: created)
+                if let date, Date().timeIntervalSince(date) > 15 * 60 { continue }
+                if date == nil { continue }
+            }
             let content = UNMutableNotificationContent()
             content.title = item["title"] as? String ?? "鱼鱼"
             content.body = item["body"] as? String ?? ""
