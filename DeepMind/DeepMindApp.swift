@@ -11,12 +11,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
+        NotificationManager.shared.stopForegroundPolling()
         NotificationManager.shared.beginBackgroundPolling()
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {
         NotificationManager.shared.endBackgroundPolling()
-        Task { await NotificationManager.shared.pollInbox() }
+        NotificationManager.shared.startForegroundPolling()
     }
 }
 
