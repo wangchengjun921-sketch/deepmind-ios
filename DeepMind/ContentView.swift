@@ -37,13 +37,20 @@ struct WebView: UIViewRepresentable {
             });
           } catch (e) { navigator.vibrate = function (p) { send(p); return true; }; }
           window.DeepMindNative = {
-            haptic: function (style) { send(style || 'light'); }
+            haptic: function (style) { send(style || 'light'); },
+            voiceStart: function () {
+              try { window.webkit.messageHandlers.deepmindVoice.postMessage('start'); } catch (e) {}
+            },
+            voiceStop: function () {
+              try { window.webkit.messageHandlers.deepmindVoice.postMessage('stop'); } catch (e) {}
+            }
           };
         })();
         """
         let script = WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         config.userContentController.addUserScript(script)
         config.userContentController.add(context.coordinator, name: "deepmindHaptic")
+        config.userContentController.add(context.coordinator, name: "deepmindVoice")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -77,6 +84,10 @@ struct WebView: UIViewRepresentable {
 
         // MARK: 原生震动
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "deepmindVoice" {
+                DispatchQueue.main.async { self.handleVoice(message.body as? String) }
+                return
+            }
             guard message.name == "deepmindHaptic" else { return }
             DispatchQueue.main.async { self.play(message.body) }
         }
@@ -115,6 +126,28 @@ struct WebView: UIViewRepresentable {
             if ms >= 60 { heavy.impactOccurred() }
             else if ms >= 25 { medium.impactOccurred() }
             else { light.impactOccurred() }
+        }
+
+        // MARK: 原生语音输入（网页发送键左侧语音键按住说话）
+        private func handleVoice(_ action: String?) {
+            let voice = VoiceInputManager.shared
+            voice.onResult = { [weak self] text, isFinal in
+                let jsText = (try? JSONSerialization.data(
+                    withJSONObject: [text])) .flatMap {
+                    String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+                self?.webView?.evaluateJavaScript(
+                    "window.__deepmindVoiceResult && " +
+                    "window.__deepmindVoiceResult(\(jsText)[0], \(isFinal))")
+            }
+            voice.onError = { [weak self] msg in
+                let jsMsg = (try? JSONSerialization.data(
+                    withJSONObject: [msg])) .flatMap {
+                    String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+                self?.webView?.evaluateJavaScript(
+                    "window.__deepmindVoiceError && " +
+                    "window.__deepmindVoiceError(\(jsMsg)[0])")
+            }
+            if action == "start" { voice.start() } else { voice.stop() }
         }
 
         // MARK: 导航
